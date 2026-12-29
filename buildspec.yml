@@ -1,0 +1,38 @@
+version: 0.2
+
+# CodeBuild 프로젝트에서 전달받는 환경변수
+#   AWS_ACCOUNT_ID     : AWS 계정 ID
+#   AWS_DEFAULT_REGION : 리전
+#   IMAGE_REPO_URI     : ECR 저장소 URI (태그 제외)
+
+phases:
+  # 1단계: ECR 로그인 및 이미지 태그 결정
+  pre_build:
+    on-failure: ABORT
+    commands:
+      - echo "Logging in to Amazon ECR..."
+      - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com"
+      # 커밋 해시 앞 7자리를 이미지 태그로 사용
+      - IMAGE_TAG=$(echo "$CODEBUILD_RESOLVED_SOURCE_VERSION" | cut -c 1-7)
+
+  # 2단계: Docker 이미지 빌드 (latest와 커밋 해시 태그)
+  build:
+    on-failure: ABORT
+    commands:
+      - echo "Building image with tag $IMAGE_TAG"
+      - docker build -t "$IMAGE_REPO_URI:latest" -t "$IMAGE_REPO_URI:$IMAGE_TAG" .
+
+  # 3단계: ECR에 push한 뒤 ECS 배포용 파일 생성
+  post_build:
+    on-failure: ABORT
+    commands:
+      - docker push "$IMAGE_REPO_URI:$IMAGE_TAG"
+      - docker push "$IMAGE_REPO_URI:latest"
+      # name은 ECS Task Definition의 컨테이너 이름(mini3-web)과 반드시 일치해야 함
+      - printf '[{"name":"mini3-web","imageUri":"%s"}]' "$IMAGE_REPO_URI:$IMAGE_TAG" > imagedefinitions.json
+      - cat imagedefinitions.json
+
+# CodePipeline의 ECS 배포 단계로 전달할 파일
+artifacts:
+  files:
+    - imagedefinitions.json
